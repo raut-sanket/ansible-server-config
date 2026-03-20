@@ -1,0 +1,174 @@
+---
+# Role: common — OS hardening, packages, users, sysctl tuning
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install essential packages
+  ansible.builtin.apt:
+    name:
+      - curl
+      - wget
+      - git
+      - vim
+      - htop
+      - iotop
+      - unzip
+      - jq
+      - ca-certificates
+      - gnupg
+      - lsb-release
+      - apt-transport-https
+      - software-properties-common
+      - python3-pip
+      - logrotate
+      - chrony
+    state: present
+
+- name: Set timezone
+  community.general.timezone:
+    name: "{{ timezone }}"
+
+- name: Enable and start chrony (NTP)
+  ansible.builtin.systemd:
+    name: chrony
+    state: started
+    enabled: true
+  when: ntp_enabled | default(true)
+
+# ─── Users ────────────────────────────────────────────────────
+
+- name: Create admin users
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    shell: /bin/bash
+    groups: "{{ 'sudo' if item.sudoer | default(false) else omit }}"
+    append: true
+    create_home: true
+  loop: "{{ admin_users | default([]) }}"
+
+- name: Set authorized SSH keys
+  ansible.posix.authorized_key:
+    user: "{{ item.name }}"
+    key: "{{ item.ssh_key }}"
+    state: present
+    exclusive: true
+  loop: "{{ admin_users | default([]) }}"
+  when: item.ssh_key is defined
+
+- name: Create application user
+  ansible.builtin.user:
+    name: "{{ app_user }}"
+    shell: /bin/bash
+    system: true
+    create_home: true
+    home: "{{ app_base_dir }}"
+
+# ─── SSH Hardening ────────────────────────────────────────────
+
+- name: Harden SSH config
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    validate: "sshd -t -f %s"
+  loop:
+    - { regexp: '^#?Port', line: "Port {{ ssh_port }}" }
+    - { regexp: '^#?PermitRootLogin', line: "PermitRootLogin {{ 'yes' if ssh_root_login else 'no' }}" }
+    - { regexp: '^#?PasswordAuthentication', line: "PasswordAuthentication {{ 'yes' if ssh_password_auth else 'no' }}" }
+    - { regexp: '^#?MaxAuthTries', line: "MaxAuthTries {{ ssh_max_auth_tries | default(3) }}" }
+    - { regexp: '^#?X11Forwarding', line: "X11Forwarding no" }
+    - { regexp: '^#?AllowAgentForwarding', line: "AllowAgentForwarding no" }
+    - { regexp: '^#?ClientAliveInterval', line: "ClientAliveInterval 300" }
+    - { regexp: '^#?ClientAliveCountMax', line: "ClientAliveCountMax 2" }
+  notify: restart sshd
+
+# ─── Swap ─────────────────────────────────────────────────────
+
+- name: Check if swap file exists
+  ansible.builtin.stat:
+    path: /swapfile
+  register: swap_check
+
+- name: Create swap file
+  ansible.builtin.command:
+    cmd: "fallocate -l {{ swap_file_size }} /swapfile"
+  when: not swap_check.stat.exists
+  changed_when: true
+
+- name: Set swap file permissions
+  ansible.builtin.file:
+    path: /swapfile
+    mode: "0600"
+    owner: root
+    group: root
+  when: not swap_check.stat.exists
+
+- name: Format swap file
+  ansible.builtin.command:
+    cmd: mkswap /swapfile
+  when: not swap_check.stat.exists
+  changed_when: true
+
+- name: Enable swap
+  ansible.builtin.command:
+    cmd: swapon /swapfile
+  when: not swap_check.stat.exists
+  changed_when: true
+
+- name: Add swap to fstab
+  ansible.posix.mount:
+    name: none
+    src: /swapfile
+    fstype: swap
+    opts: sw
+    state: present
+
+- name: Set swappiness
+  ansible.posix.sysctl:
+    name: vm.swappiness
+    value: "{{ swap_swappiness }}"
+    state: present
+    reload: true
+
+# ─── Sysctl Tuning ───────────────────────────────────────────
+
+- name: Apply sysctl settings
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: true
+    sysctl_set: true
+  loop: "{{ sysctl_settings | dict2items }}"
+  when: sysctl_settings is defined
+
+# ─── Limits ───────────────────────────────────────────────────
+
+- name: Set file descriptor limits
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/99-custom.conf
+    content: |
+      * soft nofile 65536
+      * hard nofile 65536
+      root soft nofile 65536
+      root hard nofile 65536
+    mode: "0644"
+
+# ─── Automatic security updates ──────────────────────────────
+
+- name: Install unattended-upgrades
+  ansible.builtin.apt:
+    name: unattended-upgrades
+    state: present
+
+- name: Enable automatic security updates
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+    mode: "0644"

@@ -1,0 +1,54 @@
+---
+# Global variables — applied to all hosts
+ansible_python_interpreter: /usr/bin/python3
+
+# Timezone
+timezone: "UTC"
+
+# NTP
+ntp_enabled: true
+
+# SSH
+ssh_port: 22
+ssh_password_auth: false
+ssh_root_login: false
+ssh_max_auth_tries: 3
+
+# Admin users
+admin_users:
+  - name: deploy
+    ssh_key: "{{ vault_deploy_ssh_public_key }}"
+    sudoer: true
+  - name: sanket
+    ssh_key: "{{ vault_sanket_ssh_public_key }}"
+    sudoer: true
+
+# Swap
+swap_file_size: "2G"
+swap_swappiness: 10
+
+# Sysctl tuning
+sysctl_settings:
+  net.core.somaxconn: 65535
+  net.ipv4.tcp_max_syn_backlog: 65535
+  net.ipv4.ip_local_port_range: "1024 65535"
+  net.ipv4.tcp_tw_reuse: 1
+  vm.overcommit_memory: 1
+  fs.file-max: 2097152
+
+# Firewall
+firewall_allowed_tcp_ports:
+  - 22
+  - 80
+  - 443
+  - 9100  # node_exporter
+
+# Monitoring
+node_exporter_version: "1.7.0"
+promtail_version: "2.9.4"
+loki_url: "http://monitor-01:3100/loki/api/v1/push"
+
+# App settings
+app_user: "app"
+app_group: "app"
+app_base_dir: "/opt/app"

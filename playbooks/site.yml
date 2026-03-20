@@ -1,0 +1,27 @@
+---
+# site.yml — Full server setup
+# Usage: ansible-playbook -i inventory/production playbooks/site.yml
+
+- name: Common setup for all servers
+  hosts: all
+  become: true
+  tags: [common]
+  roles:
+    - common
+    - firewall
+    - monitoring
+
+- name: Configure web servers
+  hosts: webservers
+  become: true
+  tags: [web]
+  roles:
+    - nginx
+    - nodejs
+
+- name: Configure worker servers
+  hosts: workers
+  become: true
+  tags: [worker]
+  roles:
+    - docker

@@ -1,0 +1,60 @@
+user www-data;
+worker_processes {{ nginx_worker_processes | default('auto') }};
+pid /run/nginx.pid;
+worker_rlimit_nofile 65536;
+
+events {
+    worker_connections {{ nginx_worker_connections | default(4096) }};
+    multi_accept on;
+    use epoll;
+}
+
+http {
+    # ─── Basic Settings ───────────────────────────────────
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    types_hash_max_size 2048;
+    server_tokens off;
+    client_max_body_size 16m;
+
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+
+    # ─── Logging ──────────────────────────────────────────
+    log_format main '$remote_addr - $remote_user [$time_local] '
+                    '"$request" $status $body_bytes_sent '
+                    '"$http_referer" "$http_user_agent" '
+                    '$request_time $upstream_response_time';
+
+    access_log /var/log/nginx/access.log main;
+    error_log /var/log/nginx/error.log warn;
+
+    # ─── Gzip ─────────────────────────────────────────────
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_types text/plain text/css application/json application/javascript
+               text/xml application/xml application/xml+rss text/javascript
+               image/svg+xml;
+
+    # ─── Rate Limiting ────────────────────────────────────
+    limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
+    limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m;
+    limit_conn_zone $binary_remote_addr zone=addr:10m;
+
+    # ─── Upstreams ────────────────────────────────────────
+{% for upstream in nginx_upstreams | default([]) %}
+    upstream {{ upstream.name }} {
+{% for server in upstream.servers %}
+        server {{ server }};
+{% endfor %}
+        keepalive 32;
+    }
+{% endfor %}
+
+    # ─── Virtual Hosts ────────────────────────────────────
+    include /etc/nginx/sites-enabled/*.conf;
+}

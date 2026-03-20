@@ -1,0 +1,111 @@
+---
+# deploy-app.yml — Deploy application with zero downtime
+# Usage: ansible-playbook -i inventory/production playbooks/deploy-app.yml \
+#          -e "app_version=v1.2.3"
+
+- name: Deploy application to web servers
+  hosts: webservers
+  become: true
+  serial: 1  # Rolling — one server at a time
+  max_fail_percentage: 0
+
+  vars:
+    app_version: "latest"
+    health_check_url: "http://localhost:3000/health"
+    health_check_retries: 10
+    health_check_delay: 5
+
+  pre_tasks:
+    - name: Drain server from load balancer
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}:3000/health"
+        status_code: 200
+      register: health_before
+      ignore_errors: true
+
+  tasks:
+    - name: Pull latest application code
+      ansible.builtin.git:
+        repo: "{{ app_git_repo | default('https://github.com/raut-sanket/api-backend.git') }}"
+        dest: "{{ app_base_dir }}/api-backend"
+        version: "{{ app_version }}"
+        force: true
+      become_user: "{{ app_user }}"
+
+    - name: Install Node.js dependencies
+      community.general.npm:
+        path: "{{ app_base_dir }}/api-backend"
+        production: true
+      become_user: "{{ app_user }}"
+
+    - name: Build application
+      ansible.builtin.command:
+        cmd: npm run build
+        chdir: "{{ app_base_dir }}/api-backend"
+      become_user: "{{ app_user }}"
+      changed_when: true
+
+    - name: Reload PM2 application
+      ansible.builtin.command:
+        cmd: "pm2 reload ecosystem.config.js --update-env"
+        chdir: "{{ app_base_dir }}"
+      become_user: "{{ app_user }}"
+      changed_when: true
+
+    - name: Wait for application health check
+      ansible.builtin.uri:
+        url: "{{ health_check_url }}"
+        status_code: 200
+      register: health_result
+      until: health_result.status == 200
+      retries: "{{ health_check_retries }}"
+      delay: "{{ health_check_delay }}"
+
+    - name: Save PM2 process list
+      ansible.builtin.command:
+        cmd: pm2 save
+      become_user: "{{ app_user }}"
+      changed_when: false
+
+  post_tasks:
+    - name: Verify server is healthy
+      ansible.builtin.uri:
+        url: "{{ health_check_url }}"
+        status_code: 200
+      register: final_health
+
+    - name: Log deployment
+      ansible.builtin.lineinfile:
+        path: /var/log/deployments.log
+        line: "{{ ansible_date_time.iso8601 }} | {{ app_version }} | {{ ansible_user }} | SUCCESS"
+        create: true
+        mode: "0644"
+
+- name: Deploy Docker services to workers
+  hosts: workers
+  become: true
+  serial: 1
+
+  vars:
+    app_version: "latest"
+
+  tasks:
+    - name: Pull latest Docker images
+      community.general.docker_image:
+        name: "{{ item.image }}"
+        source: pull
+        force_source: true
+      loop: "{{ worker_services | default([]) }}"
+
+    - name: Deploy with docker compose
+      ansible.builtin.command:
+        cmd: docker compose up -d --remove-orphans
+        chdir: "{{ app_base_dir }}"
+      changed_when: true
+
+    - name: Wait for containers to be healthy
+      ansible.builtin.command:
+        cmd: docker compose ps --format json
+        chdir: "{{ app_base_dir }}"
+      register: compose_status
+      changed_when: false

@@ -1,0 +1,12 @@
+---
+ansible_python_interpreter: /usr/bin/python3
+timezone: "UTC"
+ssh_port: 22
+ssh_password_auth: false
+ssh_root_login: false
+swap_file_size: "1G"
+swap_swappiness: 10
+node_exporter_version: "1.7.0"
+app_user: "app"
+app_group: "app"
+app_base_dir: "/opt/app"

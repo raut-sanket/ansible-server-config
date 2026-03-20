@@ -1,0 +1,85 @@
+---
+# Role: docker — Docker CE + Compose v2
+
+- name: Remove old Docker packages
+  ansible.builtin.apt:
+    name:
+      - docker
+      - docker-engine
+      - docker.io
+      - containerd
+      - runc
+    state: absent
+
+- name: Add Docker GPG key
+  ansible.builtin.apt_key:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    state: present
+
+- name: Add Docker repository
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+    state: present
+
+- name: Install Docker CE
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+- name: Add users to docker group
+  ansible.builtin.user:
+    name: "{{ item }}"
+    groups: docker
+    append: true
+  loop:
+    - "{{ app_user }}"
+    - "{{ ansible_user | default('deploy') }}"
+
+- name: Configure Docker daemon
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ docker_daemon_config | default(docker_daemon_defaults) | to_nice_json }}"
+    mode: "0644"
+  vars:
+    docker_daemon_defaults:
+      log-driver: json-file
+      log-opts:
+        max-size: "10m"
+        max-file: "3"
+      storage-driver: overlay2
+      live-restore: true
+      default-address-pools:
+        - base: "172.17.0.0/16"
+          size: 24
+  notify: restart docker
+
+- name: Create Docker network for apps
+  community.general.docker_network:
+    name: app-network
+    driver: bridge
+
+- name: Enable and start Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Enable containerd
+  ansible.builtin.systemd:
+    name: containerd
+    state: started
+    enabled: true
+
+# Docker system prune cron
+- name: Schedule Docker cleanup
+  ansible.builtin.cron:
+    name: "Docker system prune"
+    minute: "0"
+    hour: "3"
+    job: "docker system prune -af --filter 'until=168h' > /dev/null 2>&1"
+    user: root

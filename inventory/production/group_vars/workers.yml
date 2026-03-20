@@ -1,0 +1,18 @@
+---
+# Worker-specific variables
+docker_compose_version: "v2.24.0"
+
+docker_daemon_config:
+  log-driver: json-file
+  log-opts:
+    max-size: "10m"
+    max-file: "3"
+  storage-driver: overlay2
+  live-restore: true
+
+worker_services:
+  - name: event-processor
+    image: "{{ docker_registry }}/event-backend:{{ app_version | default('latest') }}"
+    ports: []
+    env:
+      REDIS_URL: "redis://redis:6379"
